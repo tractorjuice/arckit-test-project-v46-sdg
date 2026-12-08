@@ -513,12 +513,55 @@
         // Try relative path first, fall back to GitHub raw content
         const RAW_BASE = 'https://raw.githubusercontent.com/tractorjuice/arckit-test-project-v46-sdg/main';
 
+        // A path from the address names a file in this repository, but nothing
+        // stopped it climbing out: "#sdg-01-x/../../../owner/repo/main/x.md" made
+        // the raw-file fallback fetch Markdown from any public repository and show
+        // it as one of these documents. A repository path has no "..", "." or
+        // empty step, no backslash and no scheme at its start, as written and in
+        // every form that decoding it again and again gives (ArcKit 6.26.3).
+        function decodedForms(path) {
+            const forms = [path];
+            for (let i = 0; i < 8; i++) {
+                const last = forms[forms.length - 1];
+                const next = last.replace(/%([0-7][0-9a-f])/gi, (m, hex) => String.fromCharCode(parseInt(hex, 16)));
+                if (next === last) return forms;
+                forms.push(next);
+            }
+            return null;
+        }
+
+        function isRepoPath(path) {
+            if (typeof path !== 'string' || !path) return false;
+            const forms = decodedForms(path);
+            return !!forms && forms.every(p =>
+                !p.includes('\\') &&
+                !/^[a-z][a-z0-9+.-]*:/i.test(p) &&
+                p.split('/').every(step => step !== '' && step !== '.' && step !== '..'));
+        }
+
+        // The folders manifest.json lists documents from: each SDG workspace's
+        // projects and docs folders. The site opens no other file.
+        function isDocumentPath(path) {
+            if (!isRepoPath(path)) return false;
+            return /^sdg-\d{2}-[a-z0-9-]+\/(projects|docs)\//.test(decodedForms(path).pop());
+        }
+
+        function urlPath(path) {
+            return path.replace(/\?/g, '%3F').replace(/#/g, '%23');
+        }
+
+        // "../" reaches the repository only when the whole repository is
+        // published, so the page sits in its docs folder. GitHub Pages publishes
+        // only docs/, where "../" is the owner's other sites; then the raw-file
+        // fallback is used.
         function getRawUrl(fullPath) {
-            return `../${fullPath}`;
+            const folder = location.pathname.replace(/[^/]*\.html?$/i, '').replace(/\/?$/, '/');
+            if (folder !== '/' && !/\/docs\/$/i.test(folder)) return null;
+            return new URL(`../${urlPath(fullPath)}`, new URL(folder, location.href)).href;
         }
 
         function getFallbackUrl(fullPath) {
-            return `${RAW_BASE}/${fullPath}`;
+            return isRepoPath(fullPath) ? `${RAW_BASE}/${urlPath(fullPath)}` : null;
         }
 
         function extractTitle(path) {
@@ -1144,12 +1187,15 @@
                 if (documentCache.has(fullPath)) {
                     markdown = documentCache.get(fullPath);
                 } else {
-                    let response = await fetch(getRawUrl(fullPath));
-                    if (!response.ok) {
+                    if (!isDocumentPath(fullPath)) throw new Error('not_found');
+                    const local = getRawUrl(fullPath);
+                    let response = local ? await fetch(local) : null;
+                    if (!response || !response.ok) {
                         // Fallback to GitHub raw content URL
-                        response = await fetch(getFallbackUrl(fullPath));
+                        const fallback = getFallbackUrl(fullPath);
+                        if (fallback) response = await fetch(fallback);
                     }
-                    if (!response.ok) throw new Error(response.status === 404 ? 'not_found' : `fetch_error_${response.status}`);
+                    if (!response || !response.ok) throw new Error(!response || response.status === 404 ? 'not_found' : `fetch_error_${response.status}`);
                     markdown = await response.text();
                     documentCache.set(fullPath, markdown);
                 }
